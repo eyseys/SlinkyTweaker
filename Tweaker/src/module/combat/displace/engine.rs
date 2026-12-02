@@ -1,6 +1,6 @@
 use super::arrow::{self, wrap_degrees, Arrow};
 use super::{RENDER_ARROW, VOID_FINDER, RUNTIME};
-use crate::slinky::mem::{read_flag, read_u32};
+use crate::slinky::mem::{read_flag, read_u32, write_memory};
 use crate::slinky::game::{Binding, Game};
 use crate::slinky::mem::read_memory;
 use crate::Result;
@@ -14,6 +14,8 @@ const MIN_PUSH: f32 = 45.0;
 
 static CANCELLED_BEFORE: AtomicU8 = AtomicU8::new(0);
 static NUDGE: AtomicBool = AtomicBool::new(false);
+static SELECTED_DIRECTION: AtomicU8 = AtomicU8::new(RANDOM as u8);
+static DIRECTION_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
 static VOID_ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
 
@@ -26,12 +28,26 @@ fn enabled() -> bool {
     RUNTIME.get().is_some_and(|r| read_flag(r.native.enabled))
 }
 pub(super) unsafe extern "system" fn before_click(event: *mut c_void) {
+    if let Some(r) = RUNTIME.get() {
+        if read_u32(r.native.direction) == Some(r.native.void_direction) {
+            let selected = SELECTED_DIRECTION.load(Ordering::Acquire) as u32;
+            let selected = if selected < r.native.direction_count { selected } else { RANDOM };
+            if write_memory(r.native.direction, &selected.to_le_bytes()) {
+                DIRECTION_OVERRIDE.store(true, Ordering::Release);
+            }
+        }
+    }
     if let Some(flags) = (!event.is_null()).then(|| read_memory(event as usize + 0x10, 2)).flatten() {
         CANCELLED_BEFORE.store(flags[1], Ordering::Release);
     }
 }
 
 pub(super) unsafe extern "system" fn after_click(event: *mut c_void) {
+    if DIRECTION_OVERRIDE.swap(false, Ordering::AcqRel) {
+        if let Some(r) = RUNTIME.get() {
+            let _ = write_memory(r.native.direction, &r.native.void_direction.to_le_bytes());
+        }
+    }
     if event.is_null() {
         return;
     }
@@ -109,27 +125,77 @@ pub(super) unsafe extern "system" fn tick(ctx: *mut c_void) {
 
 fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
     let Some(r) = RUNTIME.get() else { return Ok(None) };
-    if !g.key_pressed(g.key(Binding::Attack)?)? || read_u32(r.native.direction) == Some(RANDOM) {
+    if !g.key_pressed(g.key(Binding::Attack)?)? {
         return Ok(None);
     }
-    let Some(target) = g.crosshair_player()? else {
+    let mode = read_u32(r.native.direction).unwrap_or(RANDOM);
+    let Some(target_entity) = g.crosshair_player()? else {
         return Ok(None);
     };
-    if g.tagged(target)? || !conditions_met(g)? {
+    if g.tagged(target_entity)? || !conditions_met(g)? {
         return Ok(None);
     }
-    let push = g.displace_yaw(target)?;
-    if push.abs() < MIN_PUSH {
-        return Ok(None);
-    }
-    let bounds = g.bounds(target)?;
+    let bounds = g.bounds(target_entity)?;
     let target = arrow::Target {
-        id: g.entity_id(target)?,
-        position: g.position(target)?,
-        prev_position: g.previous_position(target)?,
+        id: g.entity_id(target_entity)?,
+        position: g.position(target_entity)?,
+        prev_position: g.previous_position(target_entity)?,
         half_width: (bounds.max[0] - bounds.min[0]) * 0.5,
     };
-    Ok(Some((target, wrap_degrees(g.angles()?.yaw + push))))
+    let base_yaw = g.angles()?.yaw;
+    if mode == r.native.void_direction {
+        let mut chosen = None;
+        for direction in 0..r.native.direction_count {
+            if direction == RANDOM {
+                continue;
+            }
+            if !write_memory(r.native.direction, &direction.to_le_bytes()) {
+                continue;
+            }
+            let push_result = g.displace_yaw(target_entity);
+            let _ = write_memory(r.native.direction, &r.native.void_direction.to_le_bytes());
+            let push = push_result?;
+            if push.abs() < MIN_PUSH {
+                continue;
+            }
+            let yaw = wrap_degrees(base_yaw + push);
+            if reaches_void(g, target, yaw)? {
+                chosen = Some((direction, yaw));
+                break;
+            }
+        }
+        if let Some((direction, yaw)) = chosen {
+            SELECTED_DIRECTION.store(direction as u8, Ordering::Release);
+            Ok(Some((target, yaw)))
+        } else {
+            SELECTED_DIRECTION.store(RANDOM as u8, Ordering::Release);
+            Ok(None)
+        }
+    } else {
+        if mode == RANDOM {
+            return Ok(None);
+        }
+        let push = g.displace_yaw(target_entity)?;
+        if push.abs() < MIN_PUSH {
+            return Ok(None);
+        }
+        Ok(Some((target, wrap_degrees(base_yaw + push))))
+    }
+}
+
+fn reaches_void(g: &Game, target: arrow::Target, yaw: f32) -> Result<bool> {
+    let radians = (yaw as f64).to_radians();
+    let forward_x = -(radians.sin());
+    let forward_z = radians.cos();
+    for step in 2..=12 {
+        let distance = step as f64 * 0.5;
+        let x = target.position[0] + forward_x * distance;
+        let z = target.position[2] + forward_z * distance;
+        if !g.has_ground_below(x, target.position[1], z)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn clear_arrow() {
