@@ -32,7 +32,7 @@
 
 <h2>Downloading</h2>
 
-<p>Builds are created automatically with GitHub Actions. Click <a href="https://github.com/Tewxx/SlinkyTweaker/actions"><b>Actions</b></a> to download.</p>
+<p>Builds are created automatically with GitHub Actions. Click <a href="https://github.com/eyseys/SlinkyTweaker/actions"><b>Actions</b></a> to download.</p>
 
 <h2>Building</h2>
 
