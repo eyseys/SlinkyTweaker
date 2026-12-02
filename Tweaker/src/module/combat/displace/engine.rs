@@ -1,5 +1,5 @@
 use super::arrow::{self, wrap_degrees, Arrow};
-use super::{RENDER_ARROW, RUNTIME};
+use super::{RENDER_ARROW, VOID_FINDER, RUNTIME};
 use crate::slinky::mem::{read_flag, read_u32};
 use crate::slinky::game::{Binding, Game};
 use crate::slinky::mem::read_memory;
@@ -15,6 +15,8 @@ const MIN_PUSH: f32 = 45.0;
 static CANCELLED_BEFORE: AtomicU8 = AtomicU8::new(0);
 static NUDGE: AtomicBool = AtomicBool::new(false);
 static ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
+static VOID_ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
+const VOID_PROJECTION: f64 = 2.0;
 
 fn now() -> f64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -44,22 +46,54 @@ pub(super) unsafe extern "system" fn after_click(event: *mut c_void) {
 pub(super) unsafe extern "system" fn tick(ctx: *mut c_void) {
     let Some(r) = RUNTIME.get() else { return };
     let nudge = NUDGE.swap(false, Ordering::AcqRel);
-    if ctx.is_null() || !enabled() || !r.settings[RENDER_ARROW].flag() {
+    if ctx.is_null() || !enabled() {
         clear_arrow();
         return;
     }
+    let render_arrow = r.settings[RENDER_ARROW].flag();
+    let void_finder = r.settings[VOID_FINDER].flag();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        r.natives.frame(ctx, aim)
+        r.natives.frame(ctx, |g| {
+            let target = if render_arrow { aim(g)? } else { None };
+            let void_target = if void_finder {
+                match target {
+                    Some((mut target, yaw)) => {
+                        let radians = (yaw as f64).to_radians();
+                        target.position[0] -= radians.sin() * VOID_PROJECTION;
+                        target.position[2] += radians.cos() * VOID_PROJECTION;
+                        target.prev_position = target.position;
+                        if g.has_ground_below(
+                            target.position[0],
+                            target.position[1],
+                            target.position[2],
+                        )? {
+                            None
+                        } else {
+                            Some((target, yaw))
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            Ok((target, void_target))
+        })
     }));
-    let aim = match result {
-        Ok(Ok(aim)) => aim.flatten(),
-        _ => None,
+    let (aim, void_aim) = match result {
+        Ok(Ok(Some(pair))) => pair,
+        _ => (None, None),
     };
     ARROW
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Arrow::default)
         .update(aim, nudge, now());
+    VOID_ARROW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Arrow::default)
+        .update(void_aim, false, now());
 }
 
 fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
@@ -89,6 +123,7 @@ fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
 
 fn clear_arrow() {
     *ARROW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *VOID_ARROW.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 fn conditions_met(g: &Game) -> Result<bool> {
@@ -114,7 +149,12 @@ pub(super) unsafe extern "system" fn render(event: *mut c_void) {
     }
     let partial = f32::from_le_bytes(bytes[24..28].try_into().unwrap());
     let partial = if (0.0..=1.0).contains(&partial) { partial } else { 1.0 };
+    let time = now();
+    let accent = crate::slinky::accent_color();
     if let Some(arrow) = ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        unsafe { arrow.render(origin, partial, crate::slinky::accent_color(), now()) };
+        unsafe { arrow.render(origin, partial, accent, time) };
+    }
+    if let Some(marker) = VOID_ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        unsafe { marker.render(origin, partial, [1.0, 0.15, 0.15], time) };
     }
 }
