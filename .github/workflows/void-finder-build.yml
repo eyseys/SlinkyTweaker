@@ -5,24 +5,42 @@ on:
     branches: [void-finder]
     paths:
       - "Tweaker/**"
+      - "Loader/**"
       - ".github/workflows/void-finder-build.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.4
+          cache-dependency-path: Loader/go.sum
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "8"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build Windows DLL
-        run: cargo build --release --manifest-path Tweaker/Cargo.toml --target x86_64-pc-windows-msvc
-      - name: Upload DLL
-        uses: actions/upload-artifact@v4
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Download Go modules
+        working-directory: Loader
+        run: go mod download
+
+      - name: Build Slinky EXE with Void Finder
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File Loader/build.ps1
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: SlinkyTweaker-VoidFinder
-          path: Tweaker/target/x86_64-pc-windows-msvc/release/SlinkyTweaker.dll
+          name: Slinky-VoidFinder-EXE
+          path: Loader/Slinky.exe
           if-no-files-found: error
