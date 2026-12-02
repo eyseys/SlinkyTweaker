@@ -2,7 +2,7 @@
 
 <img src="screenshots/logo.svg" alt="Slinky logo" width="140">
 
-<h1>Slinky Tweaker</h1>
+<h1>Slinky Tweaker - PLEASE GO TO ACTIONS</h1>
 
 <p>Tweaker for Slinky, adding extra commonly requested features.</p>
 
