@@ -67,7 +67,7 @@ fn scan_slinky(launcher: platform::Launcher) {
     thread::sleep(Duration::from_secs(2));
     let names: Vec<&str> = failed.iter().map(|&(name, _)| name).collect();
     let message = match (automap::get(), names.len()) {
-        (Ok(map), 0) => format!("Found {} Mappings", map.anchors.len()),
+        (Ok(map), 0) => format!("Loaded Mappings: {}", map.anchors.len()),
         (_, 0) => "Slinky Tweaker ready.".to_string(),
         (_, count) if count == FEATURES.len() => {
             "All tweaker features unavailable. See .slinky\\tweaker.log".to_string()
