@@ -16,7 +16,6 @@ static CANCELLED_BEFORE: AtomicU8 = AtomicU8::new(0);
 static NUDGE: AtomicBool = AtomicBool::new(false);
 static ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
 static VOID_ARROW: Mutex<Option<Arrow>> = Mutex::new(None);
-const VOID_PROJECTION: f64 = 2.0;
 
 fn now() -> f64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -54,30 +53,42 @@ pub(super) unsafe extern "system" fn tick(ctx: *mut c_void) {
     let void_finder = r.settings[VOID_FINDER].flag();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         r.natives.frame(ctx, |g| {
-            let target = if render_arrow { aim(g)? } else { None };
+            let target = if render_arrow || void_finder { aim(g)? } else { None };
             let void_target = if void_finder {
                 match target {
-                    Some((mut target, yaw)) => {
+                    Some((mut predicted, yaw)) => {
                         let radians = (yaw as f64).to_radians();
-                        target.position[0] -= radians.sin() * VOID_PROJECTION;
-                        target.position[2] += radians.cos() * VOID_PROJECTION;
-                        target.prev_position = target.position;
-                        if g.has_ground_below(
-                            target.position[0],
-                            target.position[1],
-                            target.position[2],
-                        )? {
-                            None
-                        } else {
-                            Some((target, yaw))
+                        let forward_x = -radians.sin();
+                        let forward_z = radians.cos();
+                        let mut marker = None;
+                        // Walk the predicted horizontal knockback direction and mark
+                        // the first sample whose vertical column has no block below it.
+                        for step in 2..=12 {
+                            let distance = step as f64 * 0.5;
+                            predicted.position[0] = predicted.position[0]
+                                + forward_x * distance;
+                            predicted.position[2] = predicted.position[2]
+                                + forward_z * distance;
+                            if !g.has_ground_below(
+                                predicted.position[0],
+                                predicted.position[1],
+                                predicted.position[2],
+                            )? {
+                                predicted.prev_position = predicted.position;
+                                marker = Some((predicted, yaw));
+                                break;
+                            }
+                            predicted.position[0] -= forward_x * distance;
+                            predicted.position[2] -= forward_z * distance;
                         }
+                        marker
                     }
                     None => None,
                 }
             } else {
                 None
             };
-            Ok((target, void_target))
+            Ok((if render_arrow { target } else { None }, void_target))
         })
     }));
     let (aim, void_aim) = match result {
@@ -137,7 +148,9 @@ fn conditions_met(g: &Game) -> Result<bool> {
 
 pub(super) unsafe extern "system" fn render(event: *mut c_void) {
     let Some(r) = RUNTIME.get() else { return };
-    if event.is_null() || !enabled() || !r.settings[RENDER_ARROW].flag() {
+    let render_arrow = r.settings[RENDER_ARROW].flag();
+    let void_finder = r.settings[VOID_FINDER].flag();
+    if event.is_null() || !enabled() || (!render_arrow && !void_finder) {
         return;
     }
     let Some(bytes) = read_memory(event as usize + 8, 28) else {
@@ -151,10 +164,14 @@ pub(super) unsafe extern "system" fn render(event: *mut c_void) {
     let partial = if (0.0..=1.0).contains(&partial) { partial } else { 1.0 };
     let time = now();
     let accent = crate::slinky::accent_color();
-    if let Some(arrow) = ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        unsafe { arrow.render(origin, partial, accent, time) };
+    if render_arrow {
+        if let Some(arrow) = ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            unsafe { arrow.render(origin, partial, accent, time) };
+        }
     }
-    if let Some(marker) = VOID_ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        unsafe { marker.render(origin, partial, [1.0, 0.15, 0.15], time) };
+    if void_finder {
+        if let Some(marker) = VOID_ARROW.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            unsafe { marker.render(origin, partial, [1.0, 0.15, 0.15], time) };
+        }
     }
 }
