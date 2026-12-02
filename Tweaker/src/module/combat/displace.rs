@@ -1,8 +1,8 @@
 mod arrow;
 mod engine;
 use crate::slinky::game::Natives;
-use crate::slinky::mem::read_u64;
-use crate::slinky::registration::{publish_listeners, write_ptr, SuspendedThreads};
+use crate::slinky::mem::{read_u32, read_u64, write_memory};
+use crate::slinky::registration::{leak_cstring, leak_pointer_array, publish_listeners, read_pointer_array, write_ptr, SuspendedThreads};
 use crate::slinky::sections;
 use crate::slinky::settings::{self as native_settings, Setting, Spec};
 use crate::slinky::SlinkyModule;
@@ -20,6 +20,8 @@ struct Native {
     direction: usize,
     require_weapon: usize,
     require_kb_enchant: usize,
+    direction_count: u32,
+    void_direction: u32,
 }
 
 struct Runtime {
@@ -54,11 +56,26 @@ pub fn register(module: &SlinkyModule) -> Result<()> {
         .filter(|s| s.kind == "enum")
         .ok_or_else(|| Error::Jvm("Knockback Displace direction is not mapped".into()))?
         .descriptor_address(map);
+    let direction_count = read_u32(direction + 0x20)
+        .filter(|&count| (1..=32).contains(&count))
+        .ok_or_else(|| Error::Jvm("Knockback Displace direction options are invalid".into()))?;
+    let options_ptr = read_u64(direction + 0x28)
+        .filter(|&ptr| ptr != 0)
+        .ok_or_else(|| Error::Jvm("Knockback Displace direction options are missing".into()))? as usize;
+    let mut options = read_pointer_array(options_ptr, direction_count as usize, "Displace directions")?;
+    options.push(leak_cstring("Void Finder")?);
+    let expanded_options = leak_pointer_array(options);
+    write_ptr(direction + 0x28, expanded_options, "Void Finder direction options")?;
+    if !write_memory(direction + 0x20, &(direction_count + 1).to_le_bytes()) {
+        return Err(Error::Jvm("failed to add Void Finder direction option".into()));
+    }
     let native_state = Native {
         enabled: native.enabled_address(map),
         direction: direction + 0x30,
         require_weapon: value("require_weapon", "bool")?,
         require_kb_enchant: value("require_kb_enchant", "bool")?,
+        direction_count,
+        void_direction: direction_count,
     };
     let descriptor = map.base + native.descriptor;
     let callback = |offset| {
