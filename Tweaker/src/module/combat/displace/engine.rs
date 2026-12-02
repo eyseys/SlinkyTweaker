@@ -1,5 +1,5 @@
 use super::arrow::{self, wrap_degrees, Arrow};
-use super::{RENDER_ARROW, VOID_FINDER, RUNTIME};
+use super::{RENDER_ARROW, SEARCH_RANGE, VOID_FINDER, RUNTIME};
 use crate::slinky::mem::{read_flag, read_u32, write_memory};
 use crate::slinky::game::{Binding, Game};
 use crate::slinky::mem::read_memory;
@@ -11,6 +11,7 @@ use std::time::Instant;
 
 const RANDOM: u32 = 2;
 const MIN_PUSH: f32 = 45.0;
+const MAX_SEARCH_ANGLE: f32 = 180.0;
 
 static CANCELLED_BEFORE: AtomicU8 = AtomicU8::new(0);
 static NUDGE: AtomicBool = AtomicBool::new(false);
@@ -77,10 +78,10 @@ pub(super) unsafe extern "system" fn tick(ctx: *mut c_void) {
                         let forward_x = -radians.sin();
                         let forward_z = radians.cos();
                         let mut marker = None;
-                        // Walk the predicted horizontal knockback direction and mark
-                        // the first sample whose vertical column has no block below it.
-                        for step in 2..=12 {
-                            let distance = step as f64 * 0.5;
+                        // Mark the first void point within the configured search range.
+                        let range = r.settings[SEARCH_RANGE].number(30.0).clamp(0.0, 30.0) as f64;
+                        for step in 1..=(range.ceil() as usize) {
+                            let distance = step as f64;
                             predicted.position[0] = predicted.position[0]
                                 + forward_x * distance;
                             predicted.position[2] = predicted.position[2]
@@ -144,7 +145,14 @@ fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
     };
     let base_yaw = g.angles()?.yaw;
     if mode == r.native.void_direction {
-        let mut chosen = None;
+        let range = r.settings[SEARCH_RANGE].number(30.0).clamp(0.0, 30.0) as f64;
+        if range <= 0.0 {
+            SELECTED_DIRECTION.store(RANDOM as u8, Ordering::Release);
+            return Ok(None);
+        }
+        // Compare every native direction (left/right/strafe/automatic, excluding
+        // random) and choose the one whose predicted knockback reaches a void soonest.
+        let mut chosen: Option<(u32, f32, f64)> = None;
         for direction in 0..r.native.direction_count {
             if direction == RANDOM {
                 continue;
@@ -159,12 +167,17 @@ fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
                 continue;
             }
             let yaw = wrap_degrees(base_yaw + push);
-            if reaches_void(g, target, yaw)? {
-                chosen = Some((direction, yaw));
-                break;
+            let angle = wrap_degrees(yaw - base_yaw).abs();
+            if angle > MAX_SEARCH_ANGLE {
+                continue;
+            }
+            if let Some(distance) = reaches_void(g, target, yaw, range)? {
+                if chosen.is_none_or(|(_, _, best_distance)| distance < best_distance) {
+                    chosen = Some((direction, yaw, distance));
+                }
             }
         }
-        if let Some((direction, yaw)) = chosen {
+        if let Some((direction, yaw, _)) = chosen {
             SELECTED_DIRECTION.store(direction as u8, Ordering::Release);
             Ok(Some((target, yaw)))
         } else {
@@ -183,19 +196,20 @@ fn aim(g: &Game) -> Result<Option<(arrow::Target, f32)>> {
     }
 }
 
-fn reaches_void(g: &Game, target: arrow::Target, yaw: f32) -> Result<bool> {
+fn reaches_void(g: &Game, target: arrow::Target, yaw: f32, range: f64) -> Result<Option<f64>> {
     let radians = (yaw as f64).to_radians();
-    let forward_x = -(radians.sin());
+    let forward_x = -radians.sin();
     let forward_z = radians.cos();
-    for step in 2..=12 {
+    let samples = (range * 2.0).ceil() as usize;
+    for step in 1..=samples {
         let distance = step as f64 * 0.5;
         let x = target.position[0] + forward_x * distance;
         let z = target.position[2] + forward_z * distance;
         if !g.has_ground_below(x, target.position[1], z)? {
-            return Ok(true);
+            return Ok(Some(distance));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn clear_arrow() {
