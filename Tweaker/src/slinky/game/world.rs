@@ -36,4 +36,32 @@ impl<'frame> Game<'frame> {
         }
         Ok(Entity::new(self.object("native_hit_entity", hit)?))
     }
+    /// Returns true when a block is hit by a vertical ray below the supplied position.
+    pub fn has_ground_below(&self, x: f64, y: f64, z: f64) -> Result<bool> {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return Err(Error::Jvm("void check position is not finite".into()));
+        }
+        let start = native!(
+            self,
+            "native_vec3_new",
+            unsafe extern "system" fn(Head, f64, f64, f64) -> Obj,
+            self.head, x, y + 0.25, z
+        )?;
+        let end = native!(
+            self,
+            "native_vec3_new",
+            unsafe extern "system" fn(Head, f64, f64, f64) -> Obj,
+            self.head, x, -64.0, z
+        )?;
+        if start.is_null() || end.is_null() {
+            return Err(Error::Jvm("void check ray vectors are null".into()));
+        }
+        let hit = native!(
+            self,
+            "native_ray_trace",
+            unsafe extern "system" fn(Head, Obj, Obj, Obj, u8, u8, u8) -> Obj,
+            self.head, self.world, start, end, 0, 0, 0
+        )?;
+        Ok(!hit.is_null())
+    }
 }
