@@ -27,7 +27,7 @@ struct Native {
 struct Runtime {
     native: Native,
     natives: Natives,
-    settings: [Setting; 2],
+    settings: [Setting; 3],
     sectioned: bool,
     gui: GuiFn,
     sync: SyncFn,
@@ -36,6 +36,7 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
 const RENDER_ARROW: usize = 0;
 const VOID_FINDER: usize = 1;
+const SEARCH_RANGE: usize = 2;
 
 pub fn register(module: &SlinkyModule) -> Result<()> {
     let map = automap::get()?;
@@ -91,6 +92,7 @@ pub fn register(module: &SlinkyModule) -> Result<()> {
         [
             Spec::boolean("Render arrow", "render_arrow", true),
             Spec::boolean("Void Finder", "void_finder", true),
+            Spec::float("Void search range", "void_search_range", 30.0, 0.0, 30.0, "%0.0f blocks").step(1.0),
         ],
     )?;
     let native_gui = gui;
