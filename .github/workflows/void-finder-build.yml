@@ -18,5 +18,11 @@ jobs:
           distribution: temurin
           java-version: "8"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Check Windows DLL
-        run: cargo check --manifest-path Tweaker/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build Windows DLL
+        run: cargo build --release --manifest-path Tweaker/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: SlinkyTweaker-VoidFinder
+          path: Tweaker/target/x86_64-pc-windows-msvc/release/SlinkyTweaker.dll
+          if-no-files-found: error
