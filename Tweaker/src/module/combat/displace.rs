@@ -133,14 +133,18 @@ fn timewarp_extras() -> crate::gui::hud_editor::timewarp::Extras {
     let Some(r) = RUNTIME.get() else {
         return Extras { before: None, items: Vec::new() };
     };
-    let settings = r.settings.iter().map(|s| Item::Setting(s.descriptor(), Widget::Bool));
+    let settings = vec![
+        Item::Setting(r.settings[0].descriptor(), Widget::Bool),
+        Item::Setting(r.settings[1].descriptor(), Widget::Bool),
+        Item::Setting(r.settings[2].descriptor(), Widget::Float),
+    ];
     if r.sectioned {
         Extras {
             before: Some("Condition"),
             items: std::iter::once(Item::Section("Customization".into())).chain(settings).collect(),
         }
     } else {
-        Extras { before: None, items: settings.collect() }
+        Extras { before: None, items: settings }
     }
 }
 
